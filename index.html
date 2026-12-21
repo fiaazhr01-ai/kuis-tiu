@@ -903,22 +903,6 @@
             </div>
             <button type="submit" class="px-5 py-2.5 rounded-xl bg-slate-900 hover:bg-indigo-600 text-white text-xs sm:text-sm font-bold cursor-pointer">Simpan Kode Akses Baru</button>
           </form>
-
-          <div class="mt-6 p-4 rounded-2xl bg-indigo-50/60 border border-indigo-100 space-y-3">
-            <h4 class="text-sm font-bold text-slate-900">Sinkronisasi Otomatis & Backup Bank Soal</h4>
-            <p class="text-xs text-slate-600">Aktifkan sinkronisasi antar-tab otomatis (sudah jalan), hubungkan Webhook/Apps Script opsional, atau ekspor/impor JSON paket soal.</p>
-            <div class="flex flex-col sm:flex-row gap-2">
-              <input type="url" id="input-sync-webhook-url" placeholder="https://script.google.com/macros/s/.../exec (opsional)" class="flex-1 px-3 py-2 rounded-xl border border-slate-300 bg-white text-xs" />
-              <button type="button" onclick="saveSyncWebhookConfig()" class="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold cursor-pointer shrink-0">Simpan Webhook</button>
-            </div>
-            <div class="flex flex-wrap items-center gap-2 pt-1">
-              <button type="button" onclick="exportPackagesJSON()" class="px-3.5 py-2 rounded-xl bg-white border border-slate-300 hover:bg-slate-50 text-slate-800 text-xs font-semibold cursor-pointer">Ekspor JSON Paket</button>
-              <label class="px-3.5 py-2 rounded-xl bg-white border border-slate-300 hover:bg-slate-50 text-slate-800 text-xs font-semibold cursor-pointer">
-                Impor & Sinkron JSON
-                <input type="file" accept=".json,application/json" onchange="importPackagesJSON(event)" class="hidden" />
-              </label>
-            </div>
-          </div>
         </div>
       </div>
     </section>
@@ -1780,14 +1764,7 @@
     const appId = typeof __app_id !== "undefined" ? __app_id : "pretest-tiu-default";
     const firebaseConfig = typeof __firebase_config !== "undefined" ? JSON.parse(__firebase_config) : null;
 
-    // Optional: isi URL Google Apps Script Web App / Webhook jika ingin backup otomatis ke Spreadsheet/API
-    const SYNC_WEBHOOK_URL = "";
-    const SYNC_STORAGE_KEY = "tiu_sync_config_v3";
-    const quizChannel = typeof BroadcastChannel !== "undefined" ? new BroadcastChannel("tiu_quiz_sync_v3") : null;
-
     let db = null, auth = null, useLocalFallback = false;
-    let syncQueueTimer = null;
-    let pendingSyncQueue = [];
     let currentView = "landing";
     let sessionConfig = { showSolutions: false, tutorPasscode: "TUTOR123" };
     let allPackages = [...DEFAULT_PACKAGES];
@@ -2202,110 +2179,15 @@
       localStorage.setItem("tiu_local_submissions_v3", JSON.stringify(allSubmissions));
     }
 
-    function getWebhookUrl() {
-      try {
-        const saved = JSON.parse(localStorage.getItem(SYNC_STORAGE_KEY) || "{}");
-        return (saved.webhookUrl || SYNC_WEBHOOK_URL || "").trim();
-      } catch (e) {
-        return (SYNC_WEBHOOK_URL || "").trim();
-      }
-    }
-
-    function broadcastSyncEvent(type, payload = {}) {
-      const msg = { type, payload, ts: Date.now() };
-      try { quizChannel?.postMessage(msg); } catch (e) {}
-    }
-
-    function enqueueCloudSync(recordType, data) {
-      const url = getWebhookUrl();
-      if (!url) return;
-      pendingSyncQueue.push({ recordType, data, ts: Date.now() });
-      clearTimeout(syncQueueTimer);
-      syncQueueTimer = setTimeout(flushCloudSyncQueue, 900);
-    }
-
-    async function flushCloudSyncQueue() {
-      const url = getWebhookUrl();
-      if (!url || !pendingSyncQueue.length) return;
-      const batch = [...pendingSyncQueue];
-      pendingSyncQueue = [];
-      try {
-        await fetch(url, {
-          method: "POST",
-          mode: "no-cors",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ appId, events: batch })
-        });
-        setSyncStatus(!useLocalFallback, useLocalFallback ? "Lokal + Webhook" : "Real-Time + Webhook");
-      } catch (err) {
-        pendingSyncQueue = [...batch, ...pendingSyncQueue];
-        setSyncStatus(false, "Antrean Sync");
-      }
-    }
-
-    window.saveSyncWebhookConfig = () => {
-      const url = (document.getElementById("input-sync-webhook-url")?.value || "").trim();
-      localStorage.setItem(SYNC_STORAGE_KEY, JSON.stringify({ webhookUrl: url }));
-      showToast(url ? "Webhook sinkronisasi disimpan & aktif!" : "Webhook dikosongkan.", "success");
-      if (url) enqueueCloudSync("ping", { packagesCount: allPackages.length, submissionsCount: allSubmissions.length });
-    };
-
-    window.exportPackagesJSON = () => {
-      const bundle = {
-        exportedAt: new Date().toISOString(),
-        appId,
-        sessionConfig: { showSolutions: sessionConfig.showSolutions },
-        packages: allPackages
-      };
-      const blob = new Blob([JSON.stringify(bundle, null, 2)], { type: "application/json" });
-      const a = document.createElement("a");
-      a.href = URL.createObjectURL(blob);
-      a.download = `Bank_Soal_TIU_${new Date().toISOString().slice(0, 10)}.json`;
-      a.click();
-      showToast("Backup JSON paket soal diunduh!", "success");
-    };
-
-    window.importPackagesJSON = async (event) => {
-      const file = event.target.files?.[0];
-      if (!file) return;
-      try {
-        const text = await file.text();
-        const parsed = JSON.parse(text);
-        const importedPkgs = Array.isArray(parsed) ? parsed : (parsed.packages || []);
-        if (!importedPkgs.length) { showToast("File JSON tidak berisi paket soal.", "warning"); return; }
-        for (const pkg of importedPkgs) {
-          if (!pkg.id || !pkg.title) continue;
-          const normalized = {
-            ...pkg,
-            rules: pkg.rules || "",
-            durationMinutes: pkg.durationMinutes || 30,
-            isActive: pkg.isActive !== false,
-            questions: Array.isArray(pkg.questions) ? pkg.questions : []
-          };
-          await persistPackageToStorage(normalized);
-        }
-        event.target.value = "";
-        showToast(`Berhasil mengimpor & menyinkronkan ${importedPkgs.length} paket!`, "success");
-      } catch (err) {
-        showToast("Gagal membaca file JSON.", "error");
-      }
-    };
-
     async function persistPackageToStorage(pkgObj) {
-      const i = allPackages.findIndex(p => p.id === pkgObj.id);
-      if (i >= 0) allPackages[i] = pkgObj; else allPackages.push(pkgObj);
-      saveLocalFallbackAll();
-      broadcastSyncEvent("packages_updated", { packageId: pkgObj.id });
-      enqueueCloudSync("package_upsert", pkgObj);
-
       if (useLocalFallback) {
-        refreshPackagesUI();
-        return;
+        const i = allPackages.findIndex(p => p.id === pkgObj.id);
+        if (i >= 0) allPackages[i] = pkgObj; else allPackages.push(pkgObj);
+        saveLocalFallbackAll(); refreshPackagesUI(); return;
       }
       const payload = { ...pkgObj, questionsJson: JSON.stringify(pkgObj.questions || []) };
       delete payload.questions;
       await setDoc(doc(getPackagesColRef(), pkgObj.id), payload, { merge: true });
-      refreshPackagesUI();
     }
 
     function refreshPackagesUI() {
@@ -2451,13 +2333,12 @@
         durationSeconds: studentState.durationSeconds, tabSwitches: studentState.tabSwitches || 0,
         updatedAt: Date.now()
       };
-      const subRecord = { id: studentState.docId, ...payload };
-      const idx = allSubmissions.findIndex(s => s.id === studentState.docId);
-      if (idx >= 0) allSubmissions[idx] = subRecord; else allSubmissions.unshift(subRecord);
-      saveLocalFallbackAll();
-      broadcastSyncEvent("submission_updated", { docId: studentState.docId });
-      enqueueCloudSync("submission_upsert", subRecord);
-      if (useLocalFallback) return;
+      if (useLocalFallback) {
+        const idx = allSubmissions.findIndex(s => s.id === studentState.docId);
+        if (idx >= 0) allSubmissions[idx] = { id: studentState.docId, ...payload };
+        else allSubmissions.unshift({ id: studentState.docId, ...payload });
+        saveLocalFallbackAll(); return;
+      }
       await setDoc(doc(getSubmissionsColRef(), studentState.docId), payload, { merge: true }).catch(() => {});
     }
 
@@ -2997,27 +2878,6 @@
       }, true);
     };
 
-    if (quizChannel) {
-      quizChannel.onmessage = (ev) => {
-        if (!ev?.data) return;
-        if (ev.data.type === "packages_updated" || ev.data.type === "submission_updated") {
-          loadLocalFallbackState();
-          if (currentView === "tutor") {
-            renderTutorPackageManager();
-            renderTutorDashboard();
-          }
-        }
-      };
-    }
-    window.addEventListener("storage", (ev) => {
-      if (ev.key === "tiu_local_packages_v3" || ev.key === "tiu_local_submissions_v3" || ev.key === "tiu_local_settings_v3") {
-        loadLocalFallbackState();
-        if (currentView === "tutor") {
-          renderTutorPackageManager();
-          renderTutorDashboard();
-        }
-      }
-    });
     initApp();
   </script>
 </body>
